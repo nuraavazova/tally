@@ -1,0 +1,121 @@
+name: ci-cd
+
+on:
+  push: { branches: [main] }
+  pull_request: {}
+
+permissions: { contents: read }        # least privilege; jobs ask for more only if needed
+
+env:
+  TRIVY: aquasec/trivy:0.76.2
+
+jobs:
+  # ---------------- GATES: every PR and push, all must pass ----------------
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.14" }
+      - run: pip install -r api/requirements-dev.txt
+      - run: python -m pytest -q
+        working-directory: api
+
+  secret-scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }       # the WHOLE history, not just the last commit
+      - run: >-
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo"
+          zricethezav/gitleaks:v8.30.1 git /repo --redact
+
+  sast:
+    runs-on: ubuntu-24.04
+    container: { image: "semgrep/semgrep:1.187.0" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: semgrep scan --config auto --error .
+
+  deps:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: >-
+          docker run --rm -v "$PWD:/src" "$TRIVY"
+          fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 /src
+
+  # ---------------- BUILD + SCAN: only after every gate is green ----------------
+  build:
+    needs: [test, secret-scan, sast, deps]
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: write }   # only this job may push to GHCR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image, tagged with the commit
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tally" >> "$GITHUB_ENV"
+          docker build \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --build-arg GIT_SHA="$GITHUB_SHA" \
+            -t "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tally:$GITHUB_SHA" .
+      - name: Trivy image gate
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY"
+          image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE:$GITHUB_SHA"
+      - name: Push to GHCR (main only, the exact image that was scanned)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env: { GHCR_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker logout ghcr.io
+
+  # ---------------- DEPLOY: main only, after build ----------------
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: read }    # pull only, never push
+    steps:
+      - name: SSH with the deploy key and the pinned host key
+        env:
+          SSH_KEY: "${{ secrets.VM_SSH_KEY }}"
+          KNOWN_HOSTS: "${{ secrets.VM_KNOWN_HOSTS }}"
+          VM_HOST: "${{ vars.VM_HOST }}"
+          VM_USER: "${{ vars.VM_USER }}"
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host vm\n  HostName %s\n  User %s\n  StrictHostKeyChecking yes\n' \
+            "$VM_HOST" "$VM_USER" > ~/.ssh/config
+
+      - name: Log the VM in to GHCR (token piped over SSH, never on a command line)
+        env: { GHCR_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          printf '%s' "$GHCR_TOKEN" | ssh vm "source ~/.lab.env && docker login ghcr.io -u '$GITHUB_ACTOR' --password-stdin"
+
+      - name: Deploy the scanned image and prove it is live
+        run: |
+          ssh vm "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tally TAG=$GITHUB_SHA bash -s" <<'DEPLOY'
+          source ~/.lab.env                       # DOCKER_HOST + APP_PORT: SSH skips your shell setup
+          set -euo pipefail
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT   # never leave registry creds behind
+          docker pull "$IMAGE:$TAG"
+          docker logout ghcr.io
+          docker rm -f tally 2>/dev/null || true
+          docker run -d --name tally -p "$APP_PORT:8080" -v tally-data:/data --env-file ~/tally/.env \
+            --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 256m --pids-limit 100 --restart unless-stopped \
+            --log-opt max-size=10m --log-opt max-file=3 "$IMAGE:$TAG"
+          for i in $(seq 1 60); do               # wait until the HEALTHCHECK says healthy
+            [ "$(docker inspect -f '{{.State.Health.Status}}' tally)" = healthy ] && break
+            sleep 2
+          done
+          curl -fs "http://127.0.0.1:$APP_PORT/api/healthz"                                   # proof 1
+          curl -fs "http://127.0.0.1:$APP_PORT/api/version" | grep -q "\"commit\":\"$TAG\""   # proof 2
+          echo "live: $TAG"
+          docker image prune -af >/dev/null      # the disk is shared
+          DEPLOY
