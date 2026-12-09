@@ -96,7 +96,7 @@ starts. If the token leaked, rotate first, clean up after.
 ## tally-check output
 
 ```text
-tally-check 3.0 · user student01 · http://127.0.0.1:8101 · 2026-12-09 03:28 UTC
+tally-check 3.0 · user student01 · http://127.0.0.1:8101 · 2026-12-09 03:35 UTC
 
 1. Front door: nginx
   PASS  F1  your port 8101 answers (HTTP)
@@ -131,17 +131,17 @@ tally-check 3.0 · user student01 · http://127.0.0.1:8101 · 2026-12-09 03:28 U
   PASS  C8  the data lives on the volume tally-data at /data (/data/tally.db)
   PASS  C9  its logs are rotated (max-size 10m)
   PASS  C10  no secrets baked into the image
-  PASS  C11  the image is tagged with a commit SHA (9bac42a28f55)
+  PASS  C11  the image is tagged with a commit SHA (58227f2c927b)
 
 5. Your data (SQLite)
   PASS  B1  the database file passes an integrity check
   PASS  B2  ADMIN_TOKEN is strong (48 characters), and ~/tally/.env is private (600)
-  PASS  B3  1 of 1 polls are older than the container's last start (0h 14m ago): the data survives
+  PASS  B3  1 of 1 polls are older than the container's last start (0h 5m ago): the data survives
 
 6. Delivery
-  PASS  D1  the live API reports its commit (9bac42a28f55)
+  PASS  D1  the live API reports its commit (58227f2c927b)
   PASS  D2  the image carries OCI labels (source + revision = live commit)
-  PASS  D3  live = latest main (9bac42a28f55): the pipeline shipped it
+  PASS  D3  live = latest main (58227f2c927b): the pipeline shipped it
   info  D4  your images use 111.6MB of the shared disk
 
 Bonus (not in the score: the brief's bonus list, so you know where you stand)
@@ -151,14 +151,13 @@ Bonus (not in the score: the brief's bonus list, so you know where you stand)
         how: crontab -e: the dump line above at 02:30 (write % as \%), keep the newest 7
 
 7. Pre-review of your repo and pipeline (not scored: the instructor still reads them)
-  reviewing https://github.com/nuraavazova/tally @ main (9bac42a28f55)
+  reviewing https://github.com/nuraavazova/tally @ main (58227f2c927b)
   PASS  R1  Dockerfile (Dockerfile): pinned base, non-root USER, HEALTHCHECK, nginx inside, no secrets, .dockerignore
   PASS  R2  ci-cd.yml job 'deploy': docker run --name tally with one door, a named volume, --memory 256 MB, locked down, secrets via --env-file, waits until healthy
   PASS  R3  nginx (nginx/nginx.conf): server_tokens off, body + rate limits, no location drops the security headers
   PASS  R4  docs/RUNBOOK.md covers setup, deploy, roll back and token rotation (1064 words)
   PASS  R5  no secret in your git history (gitleaks, whole history)
-  FAIL  R6  SUBMISSION.md is missing: tally-check output
-        fix: fill in every line of the template in PROJECT.md
+  PASS  R6  SUBMISSION.md has your port, URL, run link, tally-check output and answers (1741 words)
   PASS  P1  the pipeline runs on pull requests (ci-cd.yml) and on pushes (ci-cd.yml)
   PASS  P2  pytest runs (job 'test')
   PASS  P3  gitleaks scans the whole history (job 'secret-scan', fetch-depth: 0)
@@ -173,10 +172,10 @@ Bonus (not in the score: the brief's bonus list, so you know where you stand)
   PASS  P12  the last pipeline run on main passed (ci-cd.yml)
 
 Score: 33/33  (graded)
-Pre-review: 17/18  (not scored: it shows what a reviewer will look for)
+Pre-review: 18/18  (not scored: it shows what a reviewer will look for)
 Everything passes. Ship it.
 
-TALLY-CHECK-BEGIN v=3.0 user=student01 port=8101 score=33/33 review=17/18 commit=9bac42a28f55d5ba598508ac3a78d45ffa2378e4 at=2026-12-09T03:29:01Z
+TALLY-CHECK-BEGIN v=3.0 user=student01 port=8101 score=33/33 review=18/18 commit=58227f2c927b820b4aeef8d2534f7e5ab98362ec at=2026-12-09T03:35:41Z
 F1=PASS
 F3=PASS
 F4=PASS
@@ -217,7 +216,7 @@ R2=PASS
 R3=PASS
 R4=PASS
 R5=PASS
-R6=FAIL
+R6=PASS
 P1=PASS
 P2=PASS
 P3=PASS
